@@ -71,6 +71,7 @@ ULONGLONG g_qpcFreq = 0;
 PSET_PROCESS_MITIGATION_POLICY g_pSetProcessMitigationPolicy = nullptr;
 std::mt19937 g_rng;
 CHAR_INFO* g_consoleBuffer = nullptr;
+DWORD game_main_gread_address = 0x0;
 
 void InitializeConsole() {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -409,6 +410,12 @@ void RenderGameScreen() {
     oss << "    * Jump pitch offset: ±30 deg | Reload time: 300ms\n";
     oss << "    * Health cycle: 10s stable → 1s drain (30%) → 5s recovery\n";
     oss << "    * Ammo refill: 10s after complete depletion\n";
+    HMODULE hExe = GetModuleHandleA(NULL);
+    uintptr_t moduleBase = reinterpret_cast<uintptr_t>(hExe);
+    DWORD rvaGameMain = static_cast<DWORD>(game_main_gread_address - moduleBase);
+    oss << "\n[MODULE & FUNCTION RVA INFO]\n";
+    oss << "EXE Module Base: 0x" << std::hex << moduleBase << "\n";
+    oss << "GameMainThread RVA: 0x" << rvaGameMain << " (VA=0x" << game_main_gread_address << ")\n";
 
     RenderToBuffer(oss.str());
     SwapBuffers();
@@ -465,6 +472,8 @@ int main() {
     InitializeConsole();
 
     ApplyProcessMitigations();
+    LoadLibraryA("nvoglv64.dll");
+    game_main_gread_address = reinterpret_cast<uintptr_t>( & GameMainThread);
 
     g_gameMutex = CreateMutexA(NULL, FALSE, "VMX_Sentinel_Mutex_2077");
     if (!g_gameMutex) {
