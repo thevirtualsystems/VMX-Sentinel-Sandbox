@@ -31,7 +31,8 @@ The sandbox implements authentic game mechanics while maintaining a rigorously d
 | **Memory Layout** | Strict 80-byte aligned structure (cache line optimized) |
 | **Timing System** | QPC high-resolution timestamps (hardware backed) |
 | **Rendering** | Double-buffered console with atomic updates |
-| **Window Dimensions** | 120×40 characters (fixed, no scrollbars) |
+| **Window Dimensions** | 120×45 characters (fixed, no scrollbars) |
+| **Bundled Business DLL** | `biz.dll` (statically imported before ACG+CIG mitigations; 4 KiB-isolated `BIZPRT`/`BIZTXT`/`BIZRDT`/`BIZDAT` sections + per-frame `BizTick` telemetry) |
 | **Font** | Lucida Console (system default) |
 | **Physics Accuracy** | 50ms frame time with human biomechanical limits |
 
@@ -68,11 +69,12 @@ Offset  Size  Type       Field           Description
 # - Windows SDK 10.0.22621.0+
 # - x64 Native Tools Command Prompt
 
-# Compilation
-cl /EHsc /O2 /std:c++17 /fp:fast main.cpp /link /subsystem:console
+# Compilation (Visual Studio / MSBuild x64 — builds biz.dll + VMX-Sentinel.exe)
+msbuild VMX-Sentinel.sln /p:Configuration=Release /p:Platform=x64 /p:VcpkgEnabled=false
 
 # Output
-# - VMX-Sentinel.exe (VMX-SENTINEL executable)
+# - x64\Release\biz.dll (bundled business telemetry + Hermit Crab host module)
+# - x64\Release\VMX-Sentinel.exe (VMX-SENTINEL executable, statically linked to biz.lib)
 ```
 
 ## Usage
