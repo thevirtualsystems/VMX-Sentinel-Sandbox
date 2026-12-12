@@ -5,6 +5,8 @@
 #include <cstring>
 #include "biz_api.h"
 
+#pragma comment(linker, "/EXPORT:BizOcallDispatch")
+
 extern "C" {
     uint64_t g_portal_active_frame = 0u;
     volatile LONG g_portal_busy = 0;

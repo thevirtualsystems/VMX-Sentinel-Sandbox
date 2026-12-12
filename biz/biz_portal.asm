@@ -320,8 +320,18 @@ BizOcallDispatch ENDP
 
 BIZPRT ENDS
 
-; Dedicated 512 KiB (128-page) MEM_IMAGE R-X host code reserve (Shared=1).
-BIZTXT SEGMENT ALIGN(4096) 'CODE'
+; Dedicated 256 KiB (64-page) MEM_IMAGE R-- host read-only reserve (Shared=1).
+BIZRDT SEGMENT ALIGN(4096) READ 'CONST'
+kBizBanner LABEL BYTE
+    db 'VMX_SENTINEL_BIZ_HOST_V2', 0
+    align 64
+kBizConstTable LABEL QWORD
+    dq 32768 dup (4C4547495442495Ah)
+BIZRDT ENDS
+
+; Dedicated 512 KiB (128-page) MEM_IMAGE R-X host code reserve (Shared=1),
+; placed contiguously before BIZDAT for UnifiedSingleImageBase zero-decode relocation.
+BIZTXT SEGMENT ALIGN(4096) EXECUTE READ 'DATA'
 BizComputeCore PROC
     mov eax, ecx
     xor eax, 4C454749h
@@ -333,16 +343,7 @@ kBizTextReserve LABEL BYTE
     db 524288 dup (90h)
 BIZTXT ENDS
 
-; Dedicated 256 KiB (64-page) MEM_IMAGE R-- host read-only reserve (Shared=1).
-BIZRDT SEGMENT ALIGN(4096) READ 'CONST'
-kBizBanner LABEL BYTE
-    db 'VMX_SENTINEL_BIZ_HOST_V2', 0
-    align 64
-kBizConstTable LABEL QWORD
-    dq 32768 dup (4C4547495442495Ah)
-BIZRDT ENDS
-
-; Dedicated 256 KiB (64-page) MEM_IMAGE RW- host data reserve (zero-VAD Blue .data + stack).
+; Dedicated 256 KiB (64-page) MEM_IMAGE RW- host data reserve (zero-VAD Blue .data + stack + heap).
 BIZDAT SEGMENT ALIGN(4096) READ WRITE 'DATA'
 kBizDataReserve LABEL BYTE
     db 262144 dup (?)
