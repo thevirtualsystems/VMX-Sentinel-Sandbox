@@ -4,11 +4,6 @@ Microsoft Visual Studio Solution File, Format Version 12.00
 VisualStudioVersion = 17.2.34408.132
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VMX-Sentinel", "VMX-Sentinel.vcxproj", "{C822A6E4-5ABF-461B-94E4-3F6D132D80B3}"
-	ProjectSection(ProjectDependencies) = postProject
-		{7B4E9A12-3D5C-4F81-9E20-8A1C6D4F3B52} = {7B4E9A12-3D5C-4F81-9E20-8A1C6D4F3B52}
-	EndProjectSection
-EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "biz", "biz\biz.vcxproj", "{7B4E9A12-3D5C-4F81-9E20-8A1C6D4F3B52}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

@@ -18,7 +18,6 @@
 #include <random>
 #include <memory>
 #include <sstream>
-#include "biz/biz_api.h"
 
 typedef BOOL(WINAPI* PSET_PROCESS_MITIGATION_POLICY)(
     PROCESS_MITIGATION_POLICY Policy,
@@ -73,9 +72,8 @@ PSET_PROCESS_MITIGATION_POLICY g_pSetProcessMitigationPolicy = nullptr;
 std::mt19937 g_rng;
 CHAR_INFO* g_consoleBuffer = nullptr;
 uintptr_t game_main_gread_address = 0;
-BizSectionLayout g_bizLayout = {};
-std::atomic<uint64_t> g_bizFrameCount = 0;
-std::atomic<uint32_t> g_bizChecksum = 0;
+bool g_acgEnabled = true;
+bool g_cigEnabled = true;
 
 void InitializeConsole() {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -162,7 +160,7 @@ inline bool SafeReadByte(const volatile void* address, BYTE& value) {
     }
 }
 
-void ApplyProcessMitigations() {
+void ApplyProcessMitigations(bool enableAcg, bool enableCig) {
     HMODULE hKernel32 = GetModuleHandleA("kernel32.dll");
     if (!hKernel32) return;
 
@@ -173,13 +171,17 @@ void ApplyProcessMitigations() {
         return;
     }
 
-    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicPolicy = { 0 };
-    dynamicPolicy.ProhibitDynamicCode = TRUE;
-    g_pSetProcessMitigationPolicy(ProcessDynamicCodePolicy, &dynamicPolicy, sizeof(dynamicPolicy));
+    if (enableAcg) {
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicPolicy = { 0 };
+        dynamicPolicy.ProhibitDynamicCode = TRUE;
+        g_pSetProcessMitigationPolicy(ProcessDynamicCodePolicy, &dynamicPolicy, sizeof(dynamicPolicy));
+    }
 
-    PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sigPolicy = { 0 };
-    sigPolicy.MicrosoftSignedOnly = TRUE;
-    g_pSetProcessMitigationPolicy(ProcessSignaturePolicy, &sigPolicy, sizeof(sigPolicy));
+    if (enableCig) {
+        PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sigPolicy = { 0 };
+        sigPolicy.MicrosoftSignedOnly = TRUE;
+        g_pSetProcessMitigationPolicy(ProcessSignaturePolicy, &sigPolicy, sizeof(sigPolicy));
+    }
 }
 
 ULONGLONG GetPreciseTime() {
@@ -198,7 +200,7 @@ void NormalizePitch(FLOAT& pitch) {
     pitch = fmaxf(-90.0f, fminf(90.0f, pitch));
 }
 
-void UpdateGameState() {
+extern "C" __declspec(dllexport) __declspec(noinline) void UpdateGameState() {
     WaitForSingleObject(g_gameMutex, INFINITE);
 
     static DWORD sessionEpoch = 0;
@@ -364,7 +366,7 @@ void UpdateGameState() {
     ReleaseMutex(g_gameMutex);
 }
 
-void RenderGameScreen() {
+extern "C" __declspec(dllexport) __declspec(noinline) void RenderGameScreen() {
     std::ostringstream oss;
 
     oss << "=== [VMX-SENTINEL] FPS SANDBOX - KERNEL VIRTUALIZATION ARENA 2077 ===\n";
@@ -420,16 +422,8 @@ void RenderGameScreen() {
     oss << "\n[MODULE & FUNCTION RVA INFO]\n";
     oss << "EXE Module Base: 0x" << std::hex << moduleBase << "\n";
     oss << "GameMainThread RVA: 0x" << rvaGameMain << " (VA=0x" << game_main_gread_address << ")\n";
-    oss << "\n[BIZ.DLL HOST MODULE]\n";
-    oss << "biz.dll Base: 0x" << std::hex << g_bizLayout.module_base_va
-        << " | BIZPRT: 0x" << g_bizLayout.portal_va
-        << " | BIZTXT/RDT/DAT: " << std::dec
-        << (g_bizLayout.host_text_size / 1024u) << "K/"
-        << (g_bizLayout.host_rdata_size / 1024u) << "K/"
-        << (g_bizLayout.host_data_size / 1024u) << "K\n";
-    oss << "BizTick Frames: " << std::dec << g_bizFrameCount.load()
-        << " | Checksum: 0x" << std::hex << g_bizChecksum.load()
-        << " | Mitigations: ACG=ON CIG=ON\n";
+    oss << "Mitigations: ACG=" << (g_acgEnabled ? "ON" : "OFF")
+        << " CIG=" << (g_cigEnabled ? "ON" : "OFF") << " (Black-Box Non-Cooperative EXE)\n";
 
     RenderToBuffer(oss.str());
     SwapBuffers();
@@ -470,16 +464,6 @@ void GameMainThread() {
 
     while (!g_exitRequested) {
         UpdateGameState();
-
-        BizTickContext bizCtx = {};
-        bizCtx.abi_version = SENTINEL_BIZ_TICK_ABI_VERSION;
-        bizCtx.struct_size = static_cast<uint32_t>(sizeof(BizTickContext));
-        bizCtx.process_id = GetCurrentProcessId();
-        bizCtx.player_state_size = static_cast<uint32_t>(sizeof(PlayerState));
-        bizCtx.frame_index = g_bizFrameCount.fetch_add(1u) + 1u;
-        bizCtx.player_state = g_playerState;
-        g_bizChecksum.store(BizTick(&bizCtx));
-
         RenderGameScreen();
 
         if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) {
@@ -492,15 +476,15 @@ void GameMainThread() {
     VirtualFree(g_playerState, 0, MEM_RELEASE);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--no-acg") == 0) g_acgEnabled = false;
+        else if (strcmp(argv[i], "--no-cig") == 0) g_cigEnabled = false;
+    }
+
     InitializeConsole();
 
-    // biz.dll is statically imported via IAT so OS loader maps it BEFORE ACG+CIG mitigations lock down.
-    BizInitialize();
-    BizGetLayout(&g_bizLayout);
-
-    ApplyProcessMitigations();
-    LoadLibraryA("nvoglv64.dll");
+    ApplyProcessMitigations(g_acgEnabled, g_cigEnabled);
     game_main_gread_address = reinterpret_cast<uintptr_t>(&GameMainThread);
 
     g_gameMutex = CreateMutexA(NULL, FALSE, "VMX_Sentinel_Mutex_2077");
@@ -524,7 +508,6 @@ int main() {
         VirtualFree(mem, 0, MEM_RELEASE);
     }
     CloseHandle(g_gameMutex);
-    BizShutdown();
 
     CleanupConsole();
 
