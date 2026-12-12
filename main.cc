@@ -38,7 +38,7 @@ constexpr DWORD MAX_SHOOT_INTERVAL_MS = 800;
 constexpr DWORD CLIP_SIZE = 30;
 constexpr DWORD MAX_RESERVE_AMMO = 200;
 constexpr SHORT CONSOLE_WIDTH = 120;
-constexpr SHORT CONSOLE_HEIGHT = 40;
+constexpr SHORT CONSOLE_HEIGHT = 45;
 
 #pragma pack(push, 1)
 struct Vector3 {
@@ -71,7 +71,9 @@ ULONGLONG g_qpcFreq = 0;
 PSET_PROCESS_MITIGATION_POLICY g_pSetProcessMitigationPolicy = nullptr;
 std::mt19937 g_rng;
 CHAR_INFO* g_consoleBuffer = nullptr;
-DWORD game_main_gread_address = 0x0;
+uintptr_t game_main_gread_address = 0;
+bool g_acgEnabled = true;
+bool g_cigEnabled = true;
 
 void InitializeConsole() {
     HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -158,7 +160,7 @@ inline bool SafeReadByte(const volatile void* address, BYTE& value) {
     }
 }
 
-void ApplyProcessMitigations() {
+void ApplyProcessMitigations(bool enableAcg, bool enableCig) {
     HMODULE hKernel32 = GetModuleHandleA("kernel32.dll");
     if (!hKernel32) return;
 
@@ -169,13 +171,17 @@ void ApplyProcessMitigations() {
         return;
     }
 
-    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicPolicy = { 0 };
-    dynamicPolicy.ProhibitDynamicCode = TRUE;
-    g_pSetProcessMitigationPolicy(ProcessDynamicCodePolicy, &dynamicPolicy, sizeof(dynamicPolicy));
+    if (enableAcg) {
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicPolicy = { 0 };
+        dynamicPolicy.ProhibitDynamicCode = TRUE;
+        g_pSetProcessMitigationPolicy(ProcessDynamicCodePolicy, &dynamicPolicy, sizeof(dynamicPolicy));
+    }
 
-    PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sigPolicy = { 0 };
-    sigPolicy.MicrosoftSignedOnly = TRUE;
-    g_pSetProcessMitigationPolicy(ProcessSignaturePolicy, &sigPolicy, sizeof(sigPolicy));
+    if (enableCig) {
+        PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY sigPolicy = { 0 };
+        sigPolicy.MicrosoftSignedOnly = TRUE;
+        g_pSetProcessMitigationPolicy(ProcessSignaturePolicy, &sigPolicy, sizeof(sigPolicy));
+    }
 }
 
 ULONGLONG GetPreciseTime() {
@@ -194,7 +200,7 @@ void NormalizePitch(FLOAT& pitch) {
     pitch = fmaxf(-90.0f, fminf(90.0f, pitch));
 }
 
-void UpdateGameState() {
+extern "C" __declspec(dllexport) __declspec(noinline) void UpdateGameState() {
     WaitForSingleObject(g_gameMutex, INFINITE);
 
     static DWORD sessionEpoch = 0;
@@ -360,7 +366,7 @@ void UpdateGameState() {
     ReleaseMutex(g_gameMutex);
 }
 
-void RenderGameScreen() {
+extern "C" __declspec(dllexport) __declspec(noinline) void RenderGameScreen() {
     std::ostringstream oss;
 
     oss << "=== [VMX-SENTINEL] FPS SANDBOX - KERNEL VIRTUALIZATION ARENA 2077 ===\n";
@@ -416,6 +422,8 @@ void RenderGameScreen() {
     oss << "\n[MODULE & FUNCTION RVA INFO]\n";
     oss << "EXE Module Base: 0x" << std::hex << moduleBase << "\n";
     oss << "GameMainThread RVA: 0x" << rvaGameMain << " (VA=0x" << game_main_gread_address << ")\n";
+    oss << "Mitigations: ACG=" << (g_acgEnabled ? "ON" : "OFF")
+        << " CIG=" << (g_cigEnabled ? "ON" : "OFF") << " (Black-Box Non-Cooperative EXE)\n";
 
     RenderToBuffer(oss.str());
     SwapBuffers();
@@ -468,12 +476,16 @@ void GameMainThread() {
     VirtualFree(g_playerState, 0, MEM_RELEASE);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--no-acg") == 0) g_acgEnabled = false;
+        else if (strcmp(argv[i], "--no-cig") == 0) g_cigEnabled = false;
+    }
+
     InitializeConsole();
 
-    ApplyProcessMitigations();
-    LoadLibraryA("nvoglv64.dll");
-    game_main_gread_address = reinterpret_cast<uintptr_t>( & GameMainThread);
+    ApplyProcessMitigations(g_acgEnabled, g_cigEnabled);
+    game_main_gread_address = reinterpret_cast<uintptr_t>(&GameMainThread);
 
     g_gameMutex = CreateMutexA(NULL, FALSE, "VMX_Sentinel_Mutex_2077");
     if (!g_gameMutex) {
