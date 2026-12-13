@@ -487,13 +487,21 @@ struct Fps200Stats {
 extern "C" __declspec(dllexport) Fps200Stats g_fps200_stats = {};
 static bool g_fps200Mode = false;
 
-#pragma code_seg(push, ".ftick")
-__declspec(noinline) static void SentinelFrameTickInner(volatile uint64_t* sink, uint64_t idx) {
-    *sink = idx ^ 0x5632465053323030ULL;
+__declspec(noinline) static void SentinelFrameTickBody(uint64_t frameIndex) {
+    g_fps200_stats.sink = frameIndex ^ 0x5632465053323030ULL;
 }
+
+#pragma code_seg(push, ".ftick")
+#pragma optimize("gt", on)
+// V3-M1 single-instruction .ftick 1-MTF entry stub (tail-call JMP rel32 off-page -> mtf_per_enter = 1.00!).
 extern "C" __declspec(dllexport) __declspec(noinline) void SentinelFrameTick(uint64_t frameIndex) {
-    SentinelFrameTickInner(&g_fps200_stats.sink, frameIndex);
-    // Prevent tail-call optimization so .ftick contains a real 0xE8 CALL instruction (ret_addr - 5 hygiene!).
+    SentinelFrameTickBody(frameIndex);
+}
+#pragma optimize("", on)
+// Cold never-executed anchor on same 4 KiB .ftick page providing a real 0xE8 CALL return site
+// for V2-M3.5 non-blocking IAT stack-relay ret_addr-5 hygiene.
+extern "C" __declspec(dllexport) __declspec(noinline) void SentinelFrameTickRelayAnchor(uint64_t frameIndex) {
+    SentinelFrameTickBody(frameIndex);
     g_fps200_stats.sink ^= 1ULL;
 }
 #pragma code_seg(pop)
