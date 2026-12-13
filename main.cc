@@ -476,10 +476,81 @@ void GameMainThread() {
     VirtualFree(g_playerState, 0, MEM_RELEASE);
 }
 
+// Page-isolated 200 FPS frame-boundary entry (own 4 KiB .ftick code section, zero hot-loop co-location).
+struct Fps200Stats {
+    volatile uint64_t frames;
+    volatile uint64_t last_window_fps_x10;
+    volatile uint64_t last_frame_us;
+    volatile uint64_t sink;
+    volatile uint64_t pml4_probe_ready;
+};
+extern "C" __declspec(dllexport) Fps200Stats g_fps200_stats = {};
+static bool g_fps200Mode = false;
+
+#pragma code_seg(push, ".ftick")
+__declspec(noinline) static void SentinelFrameTickInner(volatile uint64_t* sink, uint64_t idx) {
+    *sink = idx ^ 0x5632465053323030ULL;
+}
+extern "C" __declspec(dllexport) __declspec(noinline) void SentinelFrameTick(uint64_t frameIndex) {
+    SentinelFrameTickInner(&g_fps200_stats.sink, frameIndex);
+    // Prevent tail-call optimization so .ftick contains a real 0xE8 CALL instruction (ret_addr - 5 hygiene!).
+    g_fps200_stats.sink ^= 1ULL;
+}
+#pragma code_seg(pop)
+
+static void Fps200Loop() {
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    const LONGLONG periodTicks = freq.QuadPart / 200; // 5,000 us -> 200 FPS
+    LARGE_INTEGER nextTick{}, winStart{}, now{};
+    QueryPerformanceCounter(&nextTick);
+    winStart = nextTick;
+    uint64_t frame = 0;
+    uint64_t winFrames = 0;
+    void* dynPml4Page = nullptr;
+    while (!g_exitRequested) {
+        LARGE_INTEGER f0{}, f1{};
+        QueryPerformanceCounter(&f0);
+        SentinelFrameTick(++frame);
+        QueryPerformanceCounter(&f1);
+        g_fps200_stats.frames = frame;
+        g_fps200_stats.last_frame_us = static_cast<uint64_t>((f1.QuadPart - f0.QuadPart) * 1000000ULL / freq.QuadPart);
+        ++winFrames;
+        if (frame == 350 && !dynPml4Page) {
+            // Dynamically populate previously-empty PML4[64] AFTER Shadow-CR3 is armed (proves lazy PML4E sync!).
+            dynPml4Page = VirtualAlloc(reinterpret_cast<LPVOID>(64ULL << 39), 4096,
+                MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (dynPml4Page) {
+                *reinterpret_cast<volatile uint64_t*>(dynPml4Page) = 0x504D4C3453594E43ULL; // "PML4SYNC"
+                g_fps200_stats.pml4_probe_ready = 1;
+            }
+        }
+        QueryPerformanceCounter(&now);
+        const LONGLONG winElapsed = now.QuadPart - winStart.QuadPart;
+        if (winElapsed >= freq.QuadPart / 2) { // Update every 500 ms
+            g_fps200_stats.last_window_fps_x10 = static_cast<uint64_t>((winFrames * 10ULL * freq.QuadPart) / winElapsed);
+            winFrames = 0;
+            winStart = now;
+        }
+        nextTick.QuadPart += periodTicks;
+        QueryPerformanceCounter(&now);
+        if (nextTick.QuadPart < now.QuadPart) nextTick.QuadPart = now.QuadPart;
+        while (!g_exitRequested) {
+            QueryPerformanceCounter(&now);
+            const LONGLONG remUs = (nextTick.QuadPart - now.QuadPart) * 1000000LL / freq.QuadPart;
+            if (remUs <= 0) break;
+            if (remUs > 2000) Sleep(1);
+            else _mm_pause();
+        }
+    }
+    if (dynPml4Page) VirtualFree(dynPml4Page, 0, MEM_RELEASE);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--no-acg") == 0) g_acgEnabled = false;
         else if (strcmp(argv[i], "--no-cig") == 0) g_cigEnabled = false;
+        else if (strcmp(argv[i], "--fps200") == 0) g_fps200Mode = true;
     }
 
     InitializeConsole();
@@ -495,6 +566,8 @@ int main(int argc, char** argv) {
     }
 
     std::thread gameThread(GameMainThread);
+    std::thread fpsThread;
+    if (g_fps200Mode) fpsThread = std::thread(Fps200Loop);
 
     std::vector<void*> scratchMemory;
     for (int i = 0; i < 256; ++i) {
@@ -503,6 +576,7 @@ int main(int argc, char** argv) {
     }
 
     gameThread.join();
+    if (fpsThread.joinable()) fpsThread.join();
 
     for (auto mem : scratchMemory) {
         VirtualFree(mem, 0, MEM_RELEASE);
